@@ -1,4 +1,16 @@
 #!/usr/bin/env python3
+"""Automatic tag extraction for Markdown files using NLP keyword analysis.
+
+Reads Markdown (or corresponding HTML) files, extracts key phrases using
+multiple NLP models, and writes them into the YAML front matter ``tags``
+list. Designed as a companion for MkDocs Material's ``tags`` plugin.
+
+Usage:
+    md_auto_tags path/to/docs/        # process all .md in folder
+    md_auto_tags page.md --retag      # re-extract tags even if already done
+
+this_file: markdownlp/md_auto_tags.py
+"""
 
 import logging
 import math
@@ -26,20 +38,23 @@ except Exception:
 
 import fire
 from bs4 import BeautifulSoup
+from html22text import html22text
 from pke.lang import stopwords
 from pke.supervised import Kea
 from pke.unsupervised import KPMiner, TfIdf, TopicalPageRank
-
-from html22text import html22text
 from yaplon import oyaml
 
+# Each model entry: class → (best_factor, weight).
+# best_factor multiplies max_tags to over-fetch candidates before ranking.
+# weight scales the model's score contribution when aggregating across models.
 MODELS_PARAMS = {
-    TfIdf: (3, 1),
-    TopicalPageRank: (3, 300),
-    Kea: (2, 400),
-    KPMiner: (3, 1),
+    TfIdf: (3, 1),  # fast statistical baseline
+    TopicalPageRank: (3, 300),  # graph-based; high weight for topic coherence
+    Kea: (2, 400),  # supervised; highest weight, fewer candidates
+    KPMiner: (3, 1),  # frequency+position heuristics
 }
 
+# Pre-instantiate models once at import time; re-used across all documents.
 MODELS = {
     model.__name__: {"model": model(), "best_factor": params[0], "weight": params[1]}
     for model, params in MODELS_PARAMS.items()
@@ -47,11 +62,34 @@ MODELS = {
 
 
 class TagDoc:
-    def __init__(self, md_path, html_path="", selector="html", tags_global_no=None):
+    """Loads a Markdown document and its YAML front matter for tag processing.
+
+    Attributes:
+        md_path:        Absolute path to the source ``.md`` file.
+        html_path:      Absolute path to the paired ``.html`` file (may equal md_path).
+        selector:       CSS selector restricting NLP text extraction (e.g. ``"article"``).
+        tags_global_no: Tag strings that must never appear in the output.
+        md:             Full raw Markdown text, rebuilt by :meth:`build_md` before saving.
+        html:           HTML used for NLP analysis.
+        md_meta:        Parsed YAML front matter dict.
+        md_body:        Markdown text after the front matter ``---`` fence.
+        tags:           Current ``tags`` list from front matter.
+        tags_no:        Combined per-file + global exclusion list.
+        tags_yes:       Tags always included, regardless of NLP score.
+    """
+
+    def __init__(
+        self,
+        md_path: Path | str,
+        html_path: Path | str = "",
+        selector: str = "html",
+        tags_global_no: list[str] | None = None,
+    ) -> None:
         self.md_path = Path(md_path).resolve()
         self.md = self.md_path.read_text(encoding="utf-8")
-        self.html_path = Path(html_path).resolve()
-        if not html_path.is_file() or self.html_path == self.md_path:
+        self.html_path = Path(html_path).resolve() if html_path else self.md_path
+        if not self.html_path.is_file() or self.html_path == self.md_path:
+            # No separate HTML supplied — render Markdown on the fly.
             self.html_path = self.md_path
             self.html = self.html_from_markdown()
         else:
@@ -60,7 +98,8 @@ class TagDoc:
         self.tags_global_no = tags_global_no or []
         self.load()
 
-    def load(self):
+    def load(self) -> None:
+        """Parse HTML into soup + plain text, then read front matter."""
         self.soup = BeautifulSoup(self.html, "html.parser")
         self.text = html22text(
             self.html,
@@ -79,7 +118,8 @@ class TagDoc:
         self.init_md_meta_doc()
         self.init_tags_from_md()
 
-    def html_from_markdown(self):
+    def html_from_markdown(self) -> str:
+        """Convert self.md to a full HTML document string using a rich set of extensions."""
         html = markdown.markdown(
             self.md,
             extensions=[
@@ -103,7 +143,8 @@ class TagDoc:
             f"""<html><head><meta charset="UTF-8"></head><body>{html}</body></html>"""
         )
 
-    def init_md_meta_doc(self):
+    def init_md_meta_doc(self) -> None:
+        """Split raw Markdown into YAML front matter (self.md_meta) and body (self.md_body)."""
         md_lines = self.md.split("\n")
         meta = []
         linej = 0
@@ -120,22 +161,30 @@ class TagDoc:
         if not self.md_meta:
             self.md_meta = {}
 
-    def init_tags_from_md(self):
+    def init_tags_from_md(self) -> None:
+        """Populate tags, tags_no, and tags_yes from the parsed front matter."""
         self.tags = self.md_meta.get("tags", [])
         self.tags_no = self.tags_global_no + self.md_meta.get("tags-no", [])
         self.tags_yes = self.md_meta.get("tags-yes", [])
 
-    def build_md(self):
+    def build_md(self) -> None:
+        """Rebuild self.md by re-serialising updated front matter + original body."""
         self.md = "---\n"
         self.md += oyaml.yaml_dumps(self.md_meta)
         self.md += "---\n"
         self.md += self.md_body
 
     def save(self):
+        """Write the updated Markdown (with new tags) back to disk."""
         self.build_md()
         self.md_path.write_text(self.md, encoding="utf-8")
 
     def get_tags_text(self, tags):
+        """Return text content of all HTML elements matching *tags* (space-separated).
+
+        Example: ``get_tags_text("h1 h2")`` → text of every h1 and h2, joined by ". ".
+        Used to build boosted text passages for heading-aware extraction.
+        """
         return ". ".join(
             [
                 ". ".join([h.get_text() for h in self.soup.find_all(tag)])
@@ -145,6 +194,23 @@ class TagDoc:
 
 
 class TagExtractor:
+    """Drives multi-model NLP keyword extraction and writes results into a TagDoc.
+
+    Extraction pipeline (called in order):
+    1. :meth:`load`    — attach a TagDoc and decide whether processing is needed.
+    2. :meth:`extract` — run all MODELS over the document text (+ optional heading boosts).
+    3. :meth:`store`   — write the top-N tags back into doc.md_meta.
+
+    Args:
+        lang:            BCP-47 language code for NLP stop-word lists and morphology.
+        slug:            Slugify tags (lowercase, spaces → hyphens).
+        prefix:          String prepended to every tag (e.g. ``"#"``).
+        retag:           Re-process documents that already have ``tags-done: true``.
+        auto_only:       Skip documents that do NOT have ``tags-auto: true``.
+        boost_headings:  Weight heading text more heavily than body text.
+        stop_words:      Extra stop words to ignore beyond the language defaults.
+    """
+
     def __init__(
         self,
         lang: str = "en",
@@ -162,6 +228,8 @@ class TagExtractor:
         self.retag = retag
         self.auto_only = auto_only
         if boost_headings:
+            # Boost multipliers: h1 text is 64× more important than body text,
+            # h2/h3 16×, and h4-h6 4×.
             self.tag_boost = {"h1": 64, "h2 h3": 16, "h4 h5 h6": 4}
         else:
             self.tag_boost = {}
@@ -169,9 +237,18 @@ class TagExtractor:
         logging.debug(f"""{self.stop_words=}""")
 
     def get_stop_words(self, stop_words):
+        """Merge language-default stop words with any caller-supplied extras."""
         return stopwords.get(self.lang, set()) | set(stop_words)
 
     def load(self, doc: TagDoc):
+        """Attach *doc* and determine whether extraction should run (self.do).
+
+        Sets self.do = False when:
+        - ``tags-done: true`` is already in front matter (unless --retag).
+        - ``tags-auto: true`` is absent and --auto_only is set.
+        - Document has no extractable text or ``tags-none: true``.
+        Pre-seeds self.tagd with tags-yes values at maximum score (65535).
+        """
         self.doc = doc
         self.tagd = dict.fromkeys(self.doc.tags_yes, 65535)
         self.length = len(self.doc.text.split())
@@ -186,6 +263,12 @@ class TagExtractor:
             self.do = False
 
     def prep_tag(self, tag):
+        """Normalise a raw candidate phrase into a final tag string.
+
+        For English: singularises each word when WordNet confirms it's a noun.
+        If slug=True: lowercases and replaces spaces with hyphens.
+        Always prepends self.tag_prefix.
+        """
         if self.lang in ("en"):
             new_words = []
             for word in tag.split():
@@ -205,6 +288,7 @@ class TagExtractor:
         return f"{self.tag_prefix}{tag}"
 
     def get_freqtags_from_text_with_extractor(self, text, extractor, n_best):
+        """Run a single pke extractor on *text* and return up to *n_best* (phrase, score) pairs."""
         extractor.load_document(
             text, language=self.lang, stoplist=self.stop_words, normalization=None
         )
@@ -287,7 +371,7 @@ def get_paths(md_path, html_path=""):
                 )
                 paths[md_p] = html_p
             else:
-                logging.warning(f"""\## HTML file does not exist:\n"{html_p}" """)
+                logging.warning(f"""## HTML file does not exist:\n"{html_p}" """)
     else:
         paths = {md_path: html_path}
     return paths
@@ -342,7 +426,9 @@ def md_auto_tags(
     logginglevel = logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(level=logginglevel)
     logging.info(f"""\n# AUTO-TAGGING:\n- from: "{html_path}"\n- to: "{md_path}" """)
-    paths = get_paths(Path(md_path).resolve(), Path(html_path).resolve())
+    paths = get_paths(
+        Path(md_path).resolve(), Path(html_path).resolve() if html_path else ""
+    )
     tags_global_no = tags_global_no.split(" ") if tags_global_no else []
     logging.debug(f"""{tags_global_no=}""")
     tagger = TagExtractor(
