@@ -11,39 +11,36 @@ license = { text = "MIT" }
 authors = [{ name = "Adam Twardoch", email = "adam+github@twardoch.com" }]
 keywords = ["markdown", "nlp", "keyword-extraction", "tags", "mkdocs"]
 classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Developers",
-    "Intended Audience :: Information Technology",
-    "License :: OSI Approved :: MIT License",
-    "Programming Language :: Python",
-    "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "Markdown>=3.3.6",
-    "pymdown-extensions>=9.3",
-    "beautifulsoup4>=4.11.1",
-    "html2text>=2020.1.16",
-    "fire>=0.4.0",
-    "nltk",
-    "spacy>=3.0",
-    "python-slugify>=6.1.2",
-    "markdown-full-yaml-metadata>=2.1.0",
-    "pattern",
-    "yaplon",
-    # Non-PyPI deps — install separately via requirements.txt:
-    #   pip install git+https://github.com/twardoch/html22text
-    #   pip install git+https://github.com/boudinfl/pke.git
+  "Markdown>=3.3.6",
+  "pymdown-extensions>=9.3",
+  "beautifulsoup4>=4.11.1",
+  "html2text>=2020.1.16",
+  "fire>=0.4.0",
+  "nltk",
+  "spacy>=3.0",
+  "python-slugify>=6.1.2",
+  "markdown-full-yaml-metadata>=2.1.0",
+  "pattern",
+  "yaplon",
+  # Non-PyPI deps — install separately via requirements.txt:
+  #   pip install git+https://github.com/twardoch/html22text
+  #   pip install git+https://github.com/boudinfl/pke.git
 ]
 
 [project.optional-dependencies]
-dev = [
-    "pytest>=7.0",
-    "ruff>=0.4",
-]
+dev = ["pytest>=7.0", "ruff>=0.4"]
 
 [project.scripts]
 md_auto_tags = "markdownlp.md_auto_tags:cli"
@@ -63,18 +60,11 @@ version-file = "markdownlp/_version.py"
 packages = ["markdownlp"]
 
 [tool.hatch.envs.default]
-dependencies = [
-    "pytest>=7.0",
-    "ruff>=0.4",
-    "pyyaml",
-]
+dependencies = ["pytest>=7.0", "ruff>=0.4", "pyyaml"]
 
 [tool.hatch.envs.default.scripts]
 test = "pytest {args:tests}"
-lint = [
-    "ruff check --fix --unsafe-fixes .",
-    "ruff format .",
-]
+lint = ["ruff check --fix --unsafe-fixes .", "ruff format ."]
 
 [tool.ruff]
 target-version = "py310"
